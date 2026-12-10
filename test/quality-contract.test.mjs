@@ -25,7 +25,7 @@ test("metadata is complete over MCP; write tools require explicit opt-in", async
     for (const enabled of [false, true]) await connect(enabled, async (client) => {
       const tools = (await client.listTools()).tools;
       assert.equal(new Set(tools.map((t) => t.name)).size, tools.length, "duplicate tools");
-      assert.equal(tools.length, enabled ? 46 : 21);
+      assert.equal(tools.length, enabled ? 49 : 21);
       for (const tool of tools) {
         assert.ok(tool.name.startsWith("snapchat_"), tool.name);
         assert.ok(tool.description.length > 20, tool.name);

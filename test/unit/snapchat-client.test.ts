@@ -120,7 +120,7 @@ it("maps provider errors with actionable hints", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json({ request_status: "ERROR", debug_message: "Forbidden" }, 403)));
   await expect(api.request(`/adaccounts/${ACCOUNT}`)).rejects.toThrow(/Snap API 403.*snapchat-marketing-api scope/);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json({ request_status: "ERROR" }, 429)));
-  await expect(api.request(`/adaccounts/${ACCOUNT}`)).rejects.toThrow(/rate limit.*Wait before retrying/);
+  await expect(api.request(`/adaccounts/${ACCOUNT}`)).rejects.toThrow(/rate limit \(HTTP 429\)\. Send it again after/);
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json({ request_status: "ERROR" }, 503)));
   await expect(api.request("/campaigns", { method: "POST", body: { campaigns: [{}] } })).rejects.toThrow("outcome is unknown");
   vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response("upstream unavailable", { status: 502 })));

@@ -21,7 +21,9 @@ export const SNAP_GUIDE = [
   "Uploads take base64 bytes: 5 MB per image and 10 MiB per direct video; multipart video uploads reach 256 MiB in up to 32 parts of 8 MiB.",
   "Follow every upload with snapchat_get_media_status until ready:true before creating a creative.",
   "Call snapchat_get_setup_guide for objective and audience prerequisites. API support does not establish account eligibility.",
-  "Snap documents about 20 requests per second per app and 10 per second per access token. HTTP 429 means wait before retrying.",
+  "Snap documents about 20 requests per second per app and 10 per second per access token. A call refused with HTTP 429 before any write reports applied:false, outcome rate_limited and retryAt.",
+  "Snap gives an ad account's own stats as spend only. Account fields beyond spend are read by campaign and added up; reach, frequency, costs per unit and rates come back null.",
+  "snapchat_delete_campaign, snapchat_delete_adsquad and snapchat_delete_ad delete permanently after a preview and confirm:true. Pausing is the reversible choice.",
   `Snapchat Marketing API reference: ${SNAP_DOCS}/introduction`,
 ].join("\n");
 

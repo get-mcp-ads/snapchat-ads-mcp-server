@@ -21,7 +21,7 @@ Read campaigns and performance, and prepare changes for the ad accounts you sele
 
 The film shows hosted getmcpads with sample data. Its MCP Apps, from creative galleries and alerts to Google Sheets exports and bulk launches, belong to the hosted product. This repository provides the standalone native API tools.
 
-**21 read tools** · **25 write tools**, disabled by default.
+**21 read tools** · **28 write tools**, disabled by default.
 
 Run locally with your own Snap Marketing API credentials and a client that supports stdio MCP, such as Claude Desktop, Claude Code or Cursor. Your requests go directly to Snap. For managed connections, including supported ChatGPT setups, use the hosted option.
 
@@ -108,9 +108,11 @@ Writes preview by default. Review the exact account, target and parameters befor
 Campaigns, ad squads and ads are created paused. Activation through `snapchat_update_status` can spend advertising budget, and its preview says so.
 A write whose outcome is uncertain is never retried. A timeout, a network failure, a server error or an unreadable reply after a write is reported as unknown: read the entity and reconcile it first. A successful write is followed by an account-scoped readback, and the receipt is kept even when that readback fails.
 Before any write, the parent and every referenced pixel, app, audience, media, creative and lead form are read and checked against the selected ad account. Unknown arguments are rejected.
-Snap can answer HTTP 200 with a failed `request_status` or failed items. Both are reported as errors. An explicit single-create validation rejection is reported with `applied: false`.
+Snap can answer HTTP 200 with a failed `request_status` or failed items. Both are reported as errors. A coded validation rejection of a single create, or of a media upload, is reported with `applied: false` and `outcome: "rejected"`.
+Deletion goes only through `snapchat_delete_campaign`, `snapchat_delete_adsquad` and `snapchat_delete_ad`. Each reads the entity, previews, and sends `DELETE` only with `confirm: true`. Snap cannot restore a deleted entity.
 Monetary fields ending in `_micro`, `spend` and monetary conversion values are micro currency: 1,000,000 equals one unit of the account currency. List tools return `next_cursor` for the next page, and insights flag `partial: true` when Snap returned another page.
-Snap documents about 20 requests per second per app and 10 per second per access token. An HTTP 429 is reported with an instruction to wait.
+Snap documents about 20 requests per second per app and 10 per second per access token. A call refused with HTTP 429 before any write is reported with `applied: false`, `outcome: "rate_limited"` and `retryAt`.
+Snap gives an ad account's own stats as spend only. `snapchat_get_insights` reads account fields beyond spend by campaign and adds them up, and says so; reach, frequency, costs per unit and rates cannot be added and come back null.
 
 Requests go only to `adsapi.snapchat.com` and to `accounts.snapchat.com` for token renewal. No request follows a redirect, every request has a timeout, and replies are capped at 16 MB. Media links that Snap returns are passed through as data and never downloaded. Tokens are redacted from every error.
 
@@ -125,7 +127,7 @@ Snap documents its own [Snapchat Ads MCP server](https://developers.snap.com/mar
 | | Snap's Ads MCP server | This server |
 |---|---|---|
 | Where it runs | A remote endpoint, `https://mcp.snapchat.com/ads`, reached over HTTP | On your machine, over stdio |
-| Access | Read-only: an agent cannot create, update or delete anything. Snap plans write access for a future release. | 21 read tools, and 25 write tools when you enable them |
+| Access | Read-only: an agent cannot create, update or delete anything. Snap plans write access for a future release. | 21 read tools, and 28 write tools when you enable them |
 | Authorization | OAuth with a client ID that Snap registered for each supported agent. An organization admin approves the agent, then each member authorizes. | Your own Snap Marketing API OAuth app, configured through environment variables |
 | Account scope | The organizations and ad accounts that the member's Snapchat Ads permissions allow | Only the ad accounts in `SNAPCHAT_ADS_ACCOUNT_IDS` |
 
@@ -180,7 +182,7 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 </details>
 
 <details>
-<summary><b>25 write tools</b></summary>
+<summary><b>28 write tools</b></summary>
 
 Disabled by default. Calls preview unless explicitly confirmed. Check the configuration and exact schema before use.
 
@@ -204,9 +206,12 @@ Disabled by default. Calls preview unless explicitly confirmed. Check the config
 | `snapchat_rename_ad` | Rename one ad. Only the name changes. |
 | `snapchat_rename_ad_account` | Rename the ad account by writing it back as read, with the new name. |
 | `snapchat_update_status` | Pause or activate a campaign, ad squad or ad. Activation can spend budget. |
+| `snapchat_delete_campaign` | Delete one campaign with its ad squads and ads, after a preview. |
+| `snapchat_delete_adsquad` | Delete one ad squad with its ads, after a preview. |
+| `snapchat_delete_ad` | Delete one ad, after a preview. |
 | `snapchat_upload_media` | Upload base64 image or video bytes into a media object. |
 | `snapchat_update_segment` | Rename an audience segment or change its description or retention. |
-| `snapchat_update_audience_users` | Add or remove customer-list members as normalized SHA-256 hashes. |
+| `snapchat_update_audience_users` | Add or remove customer-list members from plain emails or phones, hashed by the server, or SHA-256 digests. |
 | `snapchat_create_lookalike` | Create a lookalike audience from an owned customer list. |
 | `snapchat_init_media_upload` | Start a multipart video upload of up to 256 MiB. |
 | `snapchat_upload_media_part` | Upload one part of a multipart video upload. |

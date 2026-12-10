@@ -7,9 +7,11 @@
  * write semantics follow the gateway; hosted features stay out (see SOURCE_SYNC.md).
  */
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ToolShape } from "../../tool-quality.js";
-import { SnapClient, SnapValidationRejection, nextCursor, plural, rows, type Row } from "./client.js";
+import { SnapClient, SnapRateLimited, SnapValidationRejection, nextCursor, plural, rows, trackSnapCall, type Row } from "./client.js";
+import { ACCOUNT_BREAKDOWN, additive, foldCampaignBreakdown, needsCampaignBreakdown } from "./account-stats.js";
 import { snapCreativeAssets } from "./creatives.js";
 import { SNAP_DOCS } from "./hosts.js";
 import { SNAP_CREATIVE_CTAS, validateSnapCreative, validateSnapSettings, validateSnapSquad, verifiedSnapWrite } from "./validation.js";
@@ -19,9 +21,9 @@ export type Collector = {
 };
 type Register = (name: string, description: string, shape: ToolShape, fn: (a: Row) => Promise<unknown>) => void;
 
-const id = z.string().uuid().describe("Native Snapchat entity UUID.");
+const id = z.string().guid().describe("Native Snapchat entity UUID.");
 const account = {
-  adAccountId: z.string().uuid().describe("Snapchat ad account UUID listed in SNAPCHAT_ADS_ACCOUNT_IDS; never an organization ID."),
+  adAccountId: z.string().guid().describe("Snapchat ad account UUID listed in SNAPCHAT_ADS_ACCOUNT_IDS; never an organization ID."),
 };
 const page = {
   limit: z.number().int().min(1).max(1000).prefault(100).describe("Maximum entities per page, 1 to 1000."),
@@ -98,8 +100,11 @@ function registrar(c: Collector, api: SnapClient): Register {
           a.adAccountId = accountId;
           api.assertAllowed(accountId);
         }
-        return out(await fn(a));
+        return out(await trackSnapCall(() => fn(a)));
       } catch (e) {
+        if (e instanceof SnapRateLimited && !e.afterWrite) {
+          return out({ error: `${e.message} Nothing was created or changed.`, applied: false, outcome: "rate_limited", retryAt: e.retryAt, retrySafe: true }, true);
+        }
         return out({
           error: api.redact(describeError(e)),
           ...(e instanceof SnapValidationRejection ? { applied: false, outcome: "rejected" } : {}),
@@ -132,6 +137,27 @@ function payload(kind: Kind, value: Row, create: boolean): Row {
   validateSnapSettings(kind, value);
   if (kind === "creative") validateSnapCreative(value, create);
   return { ...value };
+}
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** Trimmed and lowercased, as Snap matches emails. */
+function normalizeEmail(raw: string): string {
+  const email = raw.trim().toLowerCase();
+  const at = email.lastIndexOf("@");
+  if (at < 1 || at === email.length - 1 || /\s/.test(email) || !email.slice(at + 1).includes(".")) {
+    throw new Error("An email is not a valid address. Nothing was uploaded.");
+  }
+  return email;
+}
+
+/** Country code and number as digits only. A local number without its country code cannot match and is refused. */
+function phoneDigits(raw: string): string {
+  const compact = raw.trim().replace(/[\s().-]/g, "").replace(/^00/, "+");
+  if (!/^\+[1-9]\d{7,14}$/.test(compact)) {
+    throw new Error("A phone number is not in international format with its country code (for example +15551234567). Nothing was uploaded.");
+  }
+  return compact.slice(1);
 }
 
 function listed(data: Row): Row {
@@ -214,12 +240,12 @@ export function registerSnapReads(c: Collector, api: SnapClient): void {
       budgetUnit: "micro currency",
       nestedObjects: "An edit to a nested object replaces the whole object. Read the entity first and send the complete object.",
       ...(a.kind === "interaction_zone" ? { headline: "A native Web View CTA code such as MORE or SHOP_NOW, not free text.", headlineValues: SNAP_CREATIVE_CTAS.WEB_VIEW } : {}),
-      ...(a.kind === "creative" ? { publicProfile: "profile_properties.profile_id is required for new creatives except PREVIEW; use a profile authorized for this account.", callToActions: SNAP_CREATIVE_CTAS } : {}),
+      ...(a.kind === "creative" ? { publicProfile: "profile_properties.profile_id is required for every new creative, PREVIEW included; use a profile authorized for this account.", callToActions: SNAP_CREATIVE_CTAS } : {}),
       documentation: `${SNAP_DOCS}/introduction`,
     }));
 
   register("snapchat_get_insights",
-    "Read native Snapchat stats with explicit time interval (end exclusive), granularity and optional entity breakdown. Spend and monetary conversion values are micro currency. Empty test-account results are not live performance evidence. partial:true means Snap returned another page of rows.",
+    "Read native Snapchat stats with explicit time interval (end exclusive), granularity and optional entity breakdown. Spend and monetary conversion values are micro currency. Snap gives an ad account's own stats as spend only, so account-level fields beyond spend are read by campaign and added up; reach, frequency, costs per unit and rates cannot be added and come back null (read them by campaign). Empty test-account results are not live performance evidence. partial:true means Snap returned another page of rows.",
     {
       ...account,
       level: z.enum(["adaccounts", "campaigns", "adsquads", "ads"]).prefault("adaccounts").describe("Reporting level. Any level other than adaccounts needs entityId."),
@@ -236,15 +262,31 @@ export function registerSnapReads(c: Collector, api: SnapClient): void {
       const entity = a.level === "adaccounts" ? a.adAccountId : a.entityId;
       if (!entity) throw new Error("entityId required for this reporting level.");
       if (a.level !== "adaccounts") await api.entity(a.level.slice(0, -1), entity, a.adAccountId);
+      // Snap gives an ad account's own stats as spend only (E1008): other fields are read by campaign and added up.
+      const byCampaign = needsCampaignBreakdown(a.level, a.breakdown, a.fields);
+      const breakdown = byCampaign ? ACCOUNT_BREAKDOWN : a.breakdown;
       const q = new URLSearchParams({
         start_time: a.startTime,
         end_time: a.endTime,
         granularity: a.granularity,
         fields: a.fields.join(","),
-        ...(a.breakdown ? { breakdown: a.breakdown } : {}),
+        ...(breakdown ? { breakdown } : {}),
         ...(a.reportDimension ? { report_dimension: ({ device_os: "os", interest: "lifestyle_category" } as Row)[a.reportDimension] ?? a.reportDimension } : {}),
       });
       const data = await api.request(`/${a.level}/${entity}/stats?${q}`);
+      if (byCampaign) {
+        const notAdditive = (a.fields as string[]).filter((f) => !additive(f));
+        return {
+          units: { spend: "micro currency" },
+          interval: "end exclusive",
+          data: foldCampaignBreakdown(data, a.fields, a.granularity),
+          accountStats: {
+            readBy: ACCOUNT_BREAKDOWN,
+            note: "Snapchat gives an ad account's own stats as spend only; these account figures are its campaigns' figures added up.",
+            ...(notAdditive.length ? { notAvailable: notAdditive, notAvailableReason: "These figures cannot be added across campaigns: read them with breakdown campaign, or at campaign level." } : {}),
+          },
+        };
+      }
       return {
         units: { spend: "micro currency" },
         interval: "end exclusive",
@@ -308,8 +350,10 @@ export function registerSnapReads(c: Collector, api: SnapClient): void {
         "snapchat_create_ad (PAUSED)",
         "snapchat_update_status only after explicit activation",
       ],
+      deletion: "snapchat_delete_campaign, snapchat_delete_adsquad and snapchat_delete_ad delete one entity after a read, a preview and an explicit confirmation. Snap cannot restore it; pausing is the reversible choice.",
+      rateLimit: "Snap allows about 10 requests per second per access token. A call refused with HTTP 429 before any write returns outcome rate_limited, applied false and retryAt.",
       audiences: {
-        customerLists: "snapchat_create_segment FIRST_PARTY; snapchat_update_audience_users accepts normalized SHA-256 hashes only; read targetable_status before use",
+        customerLists: "snapchat_create_segment FIRST_PARTY; snapchat_update_audience_users takes plain emails or phones (hashed by the server) or SHA-256 digests; read targetable_status before use",
         lookalikes: "snapchat_create_lookalike requires a seed segment owned by the selected account; insufficient seed size can prevent readiness",
         retargeting: "snapchat_create_segment with PIXEL pixel_spec_object, MOBILE mobile_metadata, or ENGAGEMENT engagement_specs; requires the corresponding accessible event source",
         inclusionExclusion: "snapchat_update_adsquad spec.targeting.segments; read existing targeting first because nested objects are replaced",
@@ -318,7 +362,7 @@ export function registerSnapReads(c: Collector, api: SnapClient): void {
         sales: "A valid accessible pixel/event source and conversion events for conversion optimization.",
         appPromotion: "Advertiser-owned store app identifiers; Snap App ID/MMP/SKAN configuration where required.",
         leads: "WEB_VIEW for external forms, or snapchat_create_lead_generation_form with default_end_page, then reference its ID in a LEAD_GENERATION creative.",
-        story: "COMPOSITE creative with child creative IDs; PREVIEW required for Discover placement.",
+        story: "COMPOSITE creative with child creative IDs and preview_creative_id; its PREVIEW creative needs a PNG preview_media_id and the public profile.",
         collection: "Four or more creative elements combined into an interaction zone.",
         lens: "An accessible Lens asset prepared using Snap tools.",
         dynamic: "An accessible product catalog/set and dynamic template.",
@@ -416,7 +460,7 @@ export function registerSnapWrites(c: Collector, api: SnapClient): void {
   for (const kind of kinds) {
     const paused = ["campaign", "adsquad", "ad"].includes(kind);
     register(`snapchat_create_${kind}`,
-      `Create a Snapchat ${kind.replaceAll("_", " ")}. ${paused ? "Always PAUSED. " : ""}Local preview by default; confirm true writes after verifying parent/account ownership.`,
+      `Create a Snapchat ${kind === "segment" ? "audience segment: a customer list audience (source_type FIRST_PARTY, then add members with snapchat_update_audience_users), or a pixel, mobile app or engagement audience" : kind.replaceAll("_", " ")}. ${paused ? "Always PAUSED. " : ""}Local preview by default; confirm true writes after verifying parent/account ownership.`,
       {
         ...account,
         ...(kind === "adsquad" ? { parentId: id.describe("Campaign UUID that will own the ad squad.") } : {}),
@@ -500,7 +544,7 @@ export function registerSnapWrites(c: Collector, api: SnapClient): void {
     async (a) => {
       if (!a.confirm) return renamePreview("snapchat_rename_ad_account", a.adAccountId, a.name);
       const existing = await api.entity("adaccount", a.adAccountId, a.adAccountId);
-      if (!z.string().uuid().safeParse(existing.organization_id).success)
+      if (!z.string().guid().safeParse(existing.organization_id).success)
         throw new Error("Snap did not return the ad account's organization. Nothing was changed.");
       const { created_at: _created, updated_at: _updated, ...current } = existing;
       const result = await api.request(`/organizations/${existing.organization_id}/adaccounts`, { method: "PUT", body: { adaccounts: [{ ...current, name: a.name }] } });
@@ -525,6 +569,30 @@ export function registerSnapWrites(c: Collector, api: SnapClient): void {
       const existing = await api.entity(a.kind, a.entityId, a.adAccountId);
       return patchEntity(api, a.kind, existing, a.adAccountId, { status: a.status });
     });
+
+  for (const [kind, param, label, contents] of [
+    ["campaign", "campaignId", "campaign", " and its ad squads and ads"],
+    ["adsquad", "adSquadId", "ad squad", " and its ads"],
+    ["ad", "adId", "ad", ""],
+  ] as const)
+    register(`snapchat_delete_${kind}`,
+      `Delete one Snapchat ${label} of the selected ad account${contents}. Snap cannot restore it; pausing with snapchat_update_status PAUSED is the reversible choice. Ownership is read first, also for the preview. Apply only after the user explicitly asked for this deletion.`,
+      { ...account, [param]: id.describe(`UUID of the ${label} to delete.`), confirm },
+      async (a) => {
+        const existing = await api.entity(kind, a[param], a.adAccountId);
+        const summary = { id: existing.id, name: existing.name ?? null, status: existing.status ?? null };
+        if (!a.confirm) {
+          return { preview: true, applied: false, method: "DELETE", deletes: summary, permanent: true, providerValidated: false, message: "Preview only, nothing was changed. Ask the user to confirm this exact deletion, then repeat with confirm: true." };
+        }
+        const result = await api.request(`/${plural(kind)}/${a[param]}`, { method: "DELETE" });
+        let confirmed = false;
+        try {
+          confirmed = (await api.entity(kind, a[param], a.adAccountId)).status === "DELETED";
+        } catch (error) {
+          confirmed = /404|not found|can ?not be found|E3003|missing/i.test(String(error));
+        }
+        return { applied: true, deleted: summary, result, verification: { confirmed, source: "Snap read after DELETE" } };
+      });
 
   register("snapchat_upload_media",
     "Upload base64 image/video bytes to a previously created media object. Maximum 5 MB per image or 10 MiB per direct video, decoded. Use the multipart upload tools for larger videos. No external URL fetching. Preview does not send bytes; confirm true uploads after ownership verification.",
@@ -584,16 +652,32 @@ export function registerSnapWrites(c: Collector, api: SnapClient): void {
     });
 
   register("snapchat_update_audience_users",
-    "Add or remove customer-list members. Accepts only normalized SHA-256 hashes: EMAIL_SHA256, PHONE_SHA256, MOBILE_AD_ID_SHA256. Normalize emails by trimming/lowercasing; phones to country-code digits; mobile IDs lowercase retaining hyphens. Never invent customer data. Preview returns counts, not hashes. Caller batches up to 10,000 per request; confirm true applies.",
+    "Add or remove customer-list members: plain emails or phones, which the server normalizes and hashes with SHA-256 before upload, or digests you computed (EMAIL_SHA256, PHONE_SHA256, MOBILE_AD_ID_SHA256: emails trimmed and lowercased, phones as country-code digits, mobile IDs lowercase with hyphens). Give exactly one of hashes, emails or phones. Never invent customer data. Preview returns counts, not hashes. Up to 10,000 per request; confirm true applies.",
     {
       ...account,
       segmentId,
-      action: z.enum(["add", "remove"]).describe("Add or remove these hashed members."),
-      schema: z.enum(["EMAIL_SHA256", "PHONE_SHA256", "MOBILE_AD_ID_SHA256"]).describe("Identifier type hashed in every row."),
-      hashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(10000).describe("Normalized identifiers hashed with SHA-256, lowercase hexadecimal. Never raw personal data."),
+      action: z.enum(["add", "remove"]).describe("Add or remove these members."),
+      schema: z.enum(["EMAIL_SHA256", "PHONE_SHA256", "MOBILE_AD_ID_SHA256"]).optional().describe("Identifier type of the hashes. Not needed with emails or phones."),
+      hashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(10000).optional().describe("Normalized identifiers hashed with SHA-256, lowercase hexadecimal."),
+      emails: z.array(z.string().trim().min(3).max(320)).min(1).max(10000).optional().describe("Plain email addresses; the server normalizes and hashes them before upload. They are never returned."),
+      phones: z.array(z.string().trim().min(6).max(32)).min(1).max(10000).optional().describe("Plain phone numbers in international format, such as +15551234567; the server normalizes and hashes them. They are never returned."),
       confirm,
     },
-    async (a) => {
+    async (raw) => {
+      const given = [raw.hashes, raw.emails, raw.phones].filter((v) => v !== undefined).length;
+      if (given !== 1) throw new Error("Give exactly one of hashes (with schema), emails or phones. Nothing was uploaded.");
+      if (raw.hashes && !raw.schema) throw new Error("Give the schema of the hashes. Nothing was uploaded.");
+      const a: Row = {
+        ...raw,
+        emails: undefined,
+        phones: undefined,
+        schema: raw.emails ? "EMAIL_SHA256" : raw.phones ? "PHONE_SHA256" : raw.schema,
+        hashes: raw.emails
+          ? (raw.emails as string[]).map((email) => sha256(normalizeEmail(email)))
+          : raw.phones
+            ? (raw.phones as string[]).map((phone) => sha256(phoneDigits(phone)))
+            : raw.hashes,
+      };
       if (!a.confirm)
         return { preview: true, segmentId: a.segmentId, action: a.action, schema: a.schema, count: a.hashes.length, providerValidated: false, message: PREVIEW_NOTE };
       const segment = await api.entity("segment", a.segmentId, a.adAccountId);

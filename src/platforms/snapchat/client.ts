@@ -3,6 +3,7 @@
  * Copyright 2026 GetMCPAds. https://www.getmcpads.com
  * SPDX-License-Identifier: Apache-2.0
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { SNAP_API_BASE, SNAP_API_ORIGIN, SNAP_TOKEN_URL } from "./hosts.js";
 
 export type Row = Record<string, any>;
@@ -29,8 +30,20 @@ export class SnapApiError extends Error {
   }
 }
 
-/** Only an explicit rejection of a single create is known not to have applied. */
+/** Only an explicit coded rejection of a single create or a media upload is known not to have applied. */
 export class SnapValidationRejection extends SnapApiError {}
+
+/** The writes of one tool call: a rate refusal proves nothing applied only before the first write was sent. */
+const calls = new AsyncLocalStorage<{ wrote: boolean }>();
+export const trackSnapCall = <T>(run: () => Promise<T>): Promise<T> => calls.run({ wrote: false }, run);
+
+/** Snap answered HTTP 429: this request was refused whole. `afterWrite` is true when an earlier write of the same call was sent. */
+export class SnapRateLimited extends SnapApiError {
+  constructor(readonly retryAt: string, readonly afterWrite: boolean) {
+    super(`Snapchat refused this request for its rate limit (HTTP 429). Send it again after ${retryAt}.`, 429);
+    this.name = "SnapRateLimited";
+  }
+}
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
@@ -175,6 +188,9 @@ export class SnapClient {
     const form = init.body instanceof FormData;
     const write = method !== "GET";
     const url = (init.originPath ? SNAP_API_ORIGIN : SNAP_API_BASE) + path;
+    const call = calls.getStore();
+    const wroteBefore = call?.wrote ?? true;
+    if (call && write) call.wrote = true;
     let response: Response;
     try {
       response = await fetch(url, {
@@ -192,10 +208,19 @@ export class SnapClient {
       if (error instanceof SnapApiError) throw error;
       throw new SnapApiError(`Snap request did not complete (network error, timeout or refused redirect).${write ? UNKNOWN_WRITE : " Retry later."}`);
     }
+    // A 429 refuses the whole request: nothing was applied by it.
+    if (response.status === 429) {
+      await response.body?.cancel().catch(() => undefined);
+      if (call) call.wrote = wroteBefore;
+      const wait = Number(response.headers.get("retry-after"));
+      const seconds = Math.min(600, Math.max(10, Number.isFinite(wait) && wait > 0 ? wait : 60));
+      throw new SnapRateLimited(new Date(Date.now() + seconds * 1000).toISOString(), wroteBefore);
+    }
     // A 401 is a definite refusal: nothing was applied, so one renewal and one
     // retry are safe, for writes as well.
     if (response.status === 401 && !retried && this.canRenew) {
       await response.body?.cancel().catch(() => undefined);
+      if (call) call.wrote = wroteBefore;
       await this.renew();
       return this.request(path, init, true);
     }
@@ -232,20 +257,24 @@ export class SnapClient {
       }).slice(0, 1600);
       const hint =
         response.status === 403 ? " Check that the authorizing user can access this ad account and that the app has the snapchat-marketing-api scope."
-        : response.status === 429 ? " Snap rate limit reached (about 10 requests per second per access token). Wait before retrying."
         : response.status >= 500 && write ? UNKNOWN_WRITE
         : "";
       const text = this.redact(`Snap API ${response.status}: ${detail}${hint}`);
-      // Never infer a rejection from a timeout, a mixed batch, a returned entity or a PATCH.
+      // Never infer a rejection from a timeout, a mixed batch, a returned entity, a PATCH or a server error.
+      // Any coded validation refusal of a single create qualifies, such as E1008, E2652 or E21005.
       const entries = init.body && !form && typeof init.body === "object" && !Array.isArray(init.body) ? Object.entries(init.body as Row) : [];
       const collection = entries.length === 1 ? entries[0][0] : undefined;
       const singular = collection === "media" ? collection : collection?.slice(0, -1);
       if (
-        method === "POST" && collection && singular &&
+        method === "POST" && response.status < 500 && collection && singular &&
         Array.isArray((init.body as Row)[collection]) && (init.body as Row)[collection].length === 1 &&
         Array.isArray(data[collection]) && data[collection].length === 1 && errors.length === 1 &&
-        !data[collection][0][singular] && /^Error code: (E1008|E2002|E2652),/.test(errors[0].sub_request_error_reason ?? "")
+        !data[collection][0][singular] && /^Error code: E\d{4,5},/.test(errors[0].sub_request_error_reason ?? "")
       ) {
+        throw new SnapValidationRejection(text, response.status);
+      }
+      // A coded 4xx answer to a media upload refuses these bytes: no entity is created or replaced (E2601 for a wrong aspect ratio).
+      if (method === "POST" && form && response.status >= 400 && response.status < 500 && typeof data.error_code === "string" && /^E\d{4,5}$/.test(data.error_code)) {
         throw new SnapValidationRejection(text, response.status);
       }
       throw new SnapApiError(text, response.status);

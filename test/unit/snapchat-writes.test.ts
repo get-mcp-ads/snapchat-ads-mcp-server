@@ -15,9 +15,9 @@ const spec = { name: "QA", start_time: "2027-01-01T10:00:00+01:00", end_time: "2
 const { tools, call } = collect();
 afterEach(() => vi.unstubAllGlobals());
 
-it("exposes 25 write tools, each with confirm, and keeps reads free of it", () => {
+it("exposes 28 write tools, each with confirm, and keeps reads free of it", () => {
   const writes = tools.filter((t) => t.write).map((t) => t.name);
-  expect(writes).toHaveLength(25);
+  expect(writes).toHaveLength(28);
   expect(tools.filter((t) => !t.write)).toHaveLength(21);
   expect(writes).toContain("snapchat_upload_media");
   expect(writes.some((n) => n.includes("frozen"))).toBe(false);
@@ -216,6 +216,9 @@ it("preflights the required public profile and native CTA before creating a crea
   r = await call("snapchat_create_creative", { spec: { ...creative, profile_properties: { profile_id: campaign }, call_to_action: "LEARN_MORE" }, confirm: true });
   expect(r.error).toBe(true);
   expect(r.text).toContain("native WEB_VIEW call_to_action");
+  r = await call("snapchat_create_creative", { spec: { name: "Preview", type: "PREVIEW", preview_properties: { preview_media_id: campaign, logo_media_id: campaign, preview_headline: "QA" } }, confirm: true });
+  expect(r.error).toBe(true);
+  expect(r.text).toContain("profile_properties.profile_id");
   expect(f).not.toHaveBeenCalled();
   expect((await call("snapchat_create_creative", { spec: { ...creative, profile_properties: { profile_id: campaign }, call_to_action: "MORE" } })).data.preview).toBe(true);
 });

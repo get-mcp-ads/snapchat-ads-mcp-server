@@ -72,7 +72,8 @@ export function validateSnapSquad(item: Row, campaign: Row): void {
 }
 
 export function validateSnapCreative(item: Row, create: boolean): void {
-  if (create && item.type !== "PREVIEW" && !z.string().uuid().safeParse(item.profile_properties?.profile_id).success)
+  // PREVIEW included: Snap refuses a Story preview creative without it (E2652).
+  if (create && !z.string().guid().safeParse(item.profile_properties?.profile_id).success)
     throw new Error("A creative requires an authorized public profile: profile_properties.profile_id. Read an existing account creative or select a profile shared with this ad account.");
   const allowed = SNAP_CREATIVE_CTAS[item.type];
   if (item.call_to_action && allowed && !allowed.includes(item.call_to_action))

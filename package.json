@@ -2,7 +2,7 @@
   "name": "@getmcpads/snapchat-ads-mcp-server",
   "version": "1.0.2",
   "mcpName": "com.getmcpads/snapchat-ads",
-  "description": "Snapchat Ads MCP server: 21 read tools, 25 opt-in preview-first writes.",
+  "description": "Snapchat Ads MCP server: 21 read tools, 28 opt-in preview-first writes.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
