@@ -28,15 +28,22 @@ Run locally with your own Snap Marketing API credentials and a client that suppo
 ## What's new
 
 <!-- release-history:start -->
-**[v1.0.2: Maintainer metadata update](https://github.com/get-mcp-ads/snapchat-ads-mcp-server/releases/tag/v1.0.2) · November 8, 2026**
+**[v1.1.0: Account stats, deletes and rate limits](https://github.com/get-mcp-ads/snapchat-ads-mcp-server/releases/tag/v1.1.0) · December 10, 2026**
 
-- List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
-- No change to tools, parameters, descriptions or runtime behaviour.
+- `snapchat_get_insights` at ad account level reads every field beyond `spend` by campaign and adds the campaigns up, because Snap answers an ad account's own stats with spend only. The answer keeps the account shape and says so in `accountStats`. Reach, frequency, costs per unit and rates cannot be added: they come back null and are listed in `notAvailable`.
+- Add `snapchat_delete_campaign`, `snapchat_delete_adsquad` and `snapchat_delete_ad`. Each reads the entity, previews, sends `DELETE` only with `confirm: true`, then reads it back to confirm the deletion.
+- A call that Snap refuses with HTTP 429 before any of its writes was sent is reported with `applied: false`, `outcome: "rate_limited"` and `retryAt`.
+- Any coded validation refusal of a single create, such as `E21005`, is reported as rejected and not applied, unless Snap answered with a server error. A coded 4xx refusal of a media upload, such as `E2601`, is reported the same way.
+- `snapchat_update_audience_users` accepts plain `emails` or `phones`. The server normalizes and hashes them with SHA-256 before upload and never returns them. `schema` is now needed only with `hashes`.
+- A `PREVIEW` creative now needs `profile_properties.profile_id` too, as Snap requires for Story previews.
+- Entity UUID parameters accept any well-formed GUID again, as they did before the Zod 4 update.
+- The setup guide describes the Story preview requirements and plain customer-list identifiers, and `snapchat_create_segment` describes the audiences it creates.
 
 **Earlier releases**
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| 1.0.2 | November 8, 2026 | Maintainer metadata update |
 | 1.0.1 | October 26, 2026 | Zod 4 security update |
 | 1.0.0 | October 23, 2026 | First standalone release |
 
@@ -54,7 +61,7 @@ Requires **Node.js 22.23.4, 24.22.1, 26.12.1 or a newer release of those lines**
 This is a GitHub source release. npm and MCP Registry versions are published separately. The commands below select this exact version; unpinned `npx` examples later in this document select the version currently available on npm.
 
 ```bash
-git clone --branch v1.0.2 --depth 1 https://github.com/get-mcp-ads/snapchat-ads-mcp-server.git
+git clone --branch v1.1.0 --depth 1 https://github.com/get-mcp-ads/snapchat-ads-mcp-server.git
 cd snapchat-ads-mcp-server
 npm ci
 npm run build

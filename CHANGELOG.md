@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 - 2026-12-10 - Account stats, deletes and rate limits
+- `snapchat_get_insights` at ad account level reads every field beyond `spend` by campaign and adds the campaigns up, because Snap answers an ad account's own stats with spend only. The answer keeps the account shape and says so in `accountStats`. Reach, frequency, costs per unit and rates cannot be added: they come back null and are listed in `notAvailable`.
+- Add `snapchat_delete_campaign`, `snapchat_delete_adsquad` and `snapchat_delete_ad`. Each reads the entity, previews, sends `DELETE` only with `confirm: true`, then reads it back to confirm the deletion.
+- A call that Snap refuses with HTTP 429 before any of its writes was sent is reported with `applied: false`, `outcome: "rate_limited"` and `retryAt`.
+- Any coded validation refusal of a single create, such as `E21005`, is reported as rejected and not applied, unless Snap answered with a server error. A coded 4xx refusal of a media upload, such as `E2601`, is reported the same way.
+- `snapchat_update_audience_users` accepts plain `emails` or `phones`. The server normalizes and hashes them with SHA-256 before upload and never returns them. `schema` is now needed only with `hashes`.
+- A `PREVIEW` creative now needs `profile_properties.profile_id` too, as Snap requires for Story previews.
+- Entity UUID parameters accept any well-formed GUID again, as they did before the Zod 4 update.
+- The setup guide describes the Story preview requirements and plain customer-list identifiers, and `snapchat_create_segment` describes the audiences it creates.
+
 ## 1.0.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
 - No change to tools, parameters, descriptions or runtime behaviour.
