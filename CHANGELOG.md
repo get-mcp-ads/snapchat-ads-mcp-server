@@ -9,6 +9,7 @@
 - A `PREVIEW` creative now needs `profile_properties.profile_id` too, as Snap requires for Story previews.
 - Entity UUID parameters accept any well-formed GUID again, as they did before the Zod 4 update.
 - The setup guide describes the Story preview requirements and plain customer-list identifiers, and `snapchat_create_segment` describes the audiences it creates.
+- Update the lockfile to `hono` 4.13.24, `@hono/node-server` 2.1.11 and `cross-spawn` 7.1.2, which fix the advisories GHSA-ghv9-86vm-4v8m, GHSA-jpvv-r467-5p4w and GHSA-4m76-xfj5-7975 among others. `npm audit --omit=dev` reports no vulnerability again.
 
 ## 1.0.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
