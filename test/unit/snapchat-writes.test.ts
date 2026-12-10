@@ -136,7 +136,7 @@ it.each([
 it("rejects free text in a Collection interaction-zone CTA before network", async () => {
   const f = vi.fn();
   vi.stubGlobal("fetch", f);
-  const zone = { name: "QA Collection", headline: "Notre sélection", creative_element_ids: [ACCOUNT, campaign, ACCOUNT, campaign] };
+  const zone = { name: "QA Collection", headline: "Our picks", creative_element_ids: [ACCOUNT, campaign, ACCOUNT, campaign] };
   expect((await call("snapchat_create_interaction_zone", { spec: zone, confirm: true })).error).toBe(true);
   expect(f).not.toHaveBeenCalled();
   expect((await call("snapchat_create_interaction_zone", { spec: { ...zone, headline: "MORE" } })).data.preview).toBe(true);
